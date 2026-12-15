@@ -7,8 +7,8 @@ alwaysApply: true
 
 GitHub (`ReaperGhost187/GatewayPulse`) is the source of truth. Read `docs/PROJECT-REGISTRY.md` and `AGENTS.md` before editing or deploying.
 
-- Production baseline is v1.2.28. Never deploy v1.2.26 or any older build over it.
-- v1.2.29 is the CPU and ARDOP-Burst target. It is not production until it is built from its commit, verified on the gateway, tagged, pushed, and published.
+- Production is v1.2.29, commit `50668e90`, tag `v1.2.29`. Never deploy v1.2.26, v1.2.28, or any older build over it.
+- Read `docs/PROJECT-REGISTRY.md` for the binary hash, rollback folder, and the CPU check from the 2026-12-14 deploy.
 - Reconcile production, the local tree, and GitHub before changing code.
 - Keep uncommitted user work. Do not discard it unless asked.
 - Commit only the source you deploy. Tag only a verified commit. Never move an existing tag or force-push `main`.

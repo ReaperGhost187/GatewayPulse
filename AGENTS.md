@@ -2,7 +2,7 @@
 
 GitHub is the source of truth: [ReaperGhost187/GatewayPulse](https://github.com/ReaperGhost187/GatewayPulse).
 
-The live registry is [`docs/PROJECT-REGISTRY.md`](docs/PROJECT-REGISTRY.md). Read it before changing code, tags, or the gateway. Production today is **v1.2.28**. Do not deploy v1.2.26 or any older tag over it.
+The live registry is [`docs/PROJECT-REGISTRY.md`](docs/PROJECT-REGISTRY.md). Read it before changing code, tags, or the gateway. Production today is **v1.2.29** (`50668e90a54e5dabaee65322182ef2bddbc4b276`, tag `v1.2.29`). Do not deploy v1.2.26, v1.2.28, or any older tag over it.
 
 ## Development
 
@@ -28,7 +28,7 @@ The live registry is [`docs/PROJECT-REGISTRY.md`](docs/PROJECT-REGISTRY.md). Rea
 11. Confirm the commit, tag, and release exist on GitHub.
 12. Record the rollback steps in the registry and deployment notes.
 
-The next intended release is **v1.2.29** (CPU optimization and ARDOP-Burst monitoring). It is not production until the steps above are finished.
+v1.2.29 is the running production build. A later docs commit on `release/v1.2.29` is not part of that binary. Do not redeploy an older commit over it.
 
 ## Never
 
