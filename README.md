@@ -90,6 +90,7 @@ Installer_Output\GatewayPulseSetup_v1.2.29.exe
 - [`docs/POWER_MONITORING_ARCHITECTURE.md`](docs/POWER_MONITORING_ARCHITECTURE.md)
 - [`docs/VICTRON_BLE_PROTOCOL.md`](docs/VICTRON_BLE_PROTOCOL.md)
 - [`docs/GATEWAY_DEPLOYMENT.md`](docs/GATEWAY_DEPLOYMENT.md)
+- [`docs/PROJECT-REGISTRY.md`](docs/PROJECT-REGISTRY.md)
 - [`GatewayPulse.VictronMonitor/README.md`](GatewayPulse.VictronMonitor/README.md)
 
 Do not modify the live gateway until the v1.2 installer is fully built, hashed, and verified and the rollback backup has been captured.

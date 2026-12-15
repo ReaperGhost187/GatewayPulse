@@ -1,0 +1,16 @@
+---
+description: Gateway Pulse production baseline and release rules
+alwaysApply: true
+---
+
+# Gateway Pulse releases
+
+GitHub (`ReaperGhost187/GatewayPulse`) is the source of truth. Read `docs/PROJECT-REGISTRY.md` and `AGENTS.md` before editing or deploying.
+
+- Production baseline is v1.2.28. Never deploy v1.2.26 or any older build over it.
+- v1.2.29 is the CPU and ARDOP-Burst target. It is not production until it is built from its commit, verified on the gateway, tagged, pushed, and published.
+- Reconcile production, the local tree, and GitHub before changing code.
+- Keep uncommitted user work. Do not discard it unless asked.
+- Commit only the source you deploy. Tag only a verified commit. Never move an existing tag or force-push `main`.
+- Do not commit secrets. Do not stop RMS Trimode, RMS Relay, ARDOP, VARA, or PACTOR unless asked.
+- If deploy, verification, or GitHub sync fails, say so. Do not call the release complete.
