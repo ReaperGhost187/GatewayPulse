@@ -687,6 +687,8 @@
       <div class="label">Gateway Status</div>
       <div class="status-row"><div class="name">Relay</div><div class="value" id="relay">--</div></div>
       <div class="status-row"><div class="name">Trimode</div><div class="value" id="trimode">--</div></div>
+      <div class="status-row"><div class="name">ARDOP modem</div><div class="value" id="ardop">--</div></div>
+      <div class="status-row"><div class="name">Scan modes</div><div class="value" id="scan_modes">--</div></div>
       <div class="status-row"><div class="name">Scanner</div><div class="value" id="scanner">--</div></div>
     </section>
 
@@ -703,6 +705,9 @@
       <div class="simple-row"><span class="muted">Last Station</span><b id="last_station">--</b></div>
       <div class="simple-row"><span class="muted">Last Connection</span><b id="last_connection">--</b></div>
       <div class="simple-row"><span class="muted">Last Disconnect</span><b id="last_disconnect">--</b></div>
+      <div class="simple-row"><span class="muted">Connection</span><b id="connection_status">--</b></div>
+      <div class="simple-row"><span class="muted">Last Protocol</span><b id="last_protocol">--</b></div>
+      <div class="simple-row"><span class="muted">Last ARDOP Session</span><b id="last_session_summary">--</b></div>
     </section>
 
     <div class="dash-section" data-section="stationPower" data-section-cards="powerSystem,powerEvents"><div class="section-title">Station Power</div></div>
@@ -964,6 +969,10 @@ async function refreshCore(){
   document.getElementById('last_station').textContent = s.lastStation || '--';
   document.getElementById('last_connection').textContent = s.lastConnection || '--';
   document.getElementById('last_disconnect').textContent = s.lastDisconnect || '--';
+  document.getElementById('connection_status').textContent = s.activeProtocol
+    ? `${s.connectionStatus} · ${s.activeProtocol}` : (s.connectionStatus || '--');
+  document.getElementById('last_protocol').textContent = s.lastProtocol || '--';
+  document.getElementById('last_session_summary').textContent = s.lastSessionSummary || '--';
 
   renderPower(power);
   renderRf(rf, rfTransmissions, rfActiveTx);
@@ -1281,6 +1290,12 @@ function renderUptimeMetrics(metrics){
 }
 
 function applyLiveRadioFields(s){
+  const ardop = document.getElementById('ardop');
+  if(s.ardopConfigured === true)
+    setState('ardop', 'ARDOP', s.ardopRunning === true, s.ardopRunning ? 'Running' : 'Offline');
+  else
+    ardop.innerHTML = '<span class="muted">Not configured</span>';
+  document.getElementById('scan_modes').textContent = s.scanModes || '--';
   const scannerEnabled = s.scannerEnabled === true;
   const scannerUnknown = s.scannerEnabled == null;
   const scannerText = s.scannerStatus || '--';
@@ -1317,7 +1332,7 @@ function renderScanChannels(scanChannels){
     channels.innerHTML += `
       <div class="simple-row">
         <span>${ch.active ? '<span class="led"></span>' : '<span class="dim">○</span>&nbsp;&nbsp;'}${ch.frequencyKhz} kHz</span>
-        <span class="${ch.active ? 'good' : 'muted'}">${ch.active ? 'Live' : ch.mode}</span>
+        <span class="${ch.active ? 'good' : 'muted'}">${ch.mode}${ch.active ? ' · Live' : ''}</span>
       </div>`;
   }
   if(!(scanChannels || []).length){

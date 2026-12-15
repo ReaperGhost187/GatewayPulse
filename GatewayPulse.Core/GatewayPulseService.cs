@@ -16,6 +16,16 @@ public sealed class GatewayPulseService
     private readonly PushoverService _pushover;
     private readonly IMobileAlertPublisher _mobileAlerts;
     private readonly object _lock = new();
+    private readonly object _parseGate = new();
+    private readonly Dictionary<string, (long Length, DateTime WriteUtc, string[] Lines)> _logLineCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private string _logFingerprint = "";
+    private bool _logCacheValid;
+    private GatewayStatus? _logCachedStatus;
+    private ScannerLogObservation? _logCachedScanner;
+    private DateTime? _logCachedSession;
+    private Process[]? _processSnapshot;
+    private long _processSnapshotTick;
 
     private GatewayStatus _status = new();
     private string _lastAlertStateKey = "";
@@ -73,7 +83,38 @@ public sealed class GatewayPulseService
     {
         // Log parsing is expensive — keep it outside the lock so the live-radio poller
         // can keep tracking Trimode scan hops while /api/status is building.
-        var (status, logScannerObservation, trimodeSessionStartedAt) = BuildStatusFromLogs();
+        // Unchanged logs are not read again. Matrix and ARDOP debug logs are not status sources.
+        var fingerprint = LogFingerprint();
+        GatewayStatus status;
+        ScannerLogObservation? logScannerObservation;
+        DateTime? trimodeSessionStartedAt;
+        var cacheHit = false;
+        lock (_parseGate)
+        {
+            if (_logCacheValid && _logCachedStatus is not null && _logFingerprint == fingerprint)
+            {
+                status = _logCachedStatus.ShallowCopy();
+                logScannerObservation = _logCachedScanner;
+                trimodeSessionStartedAt = _logCachedSession;
+                cacheHit = true;
+            }
+            else
+            {
+                var built = BuildStatusFromLogs();
+                status = built.Status;
+                logScannerObservation = built.ScannerObservation;
+                trimodeSessionStartedAt = built.TrimodeSessionStartedAt;
+                _logCachedStatus = status.ShallowCopy();
+                _logCachedScanner = logScannerObservation;
+                _logCachedSession = trimodeSessionStartedAt;
+                _logFingerprint = fingerprint;
+                _logCacheValid = true;
+                PruneLogLineCache();
+            }
+        }
+
+        if (cacheHit)
+            status.LastScan = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
 
         lock (_lock)
         {
@@ -81,6 +122,9 @@ public sealed class GatewayPulseService
             // parsing, do not publish an observation from the process that exited.
             var currentTrimodeSessionStartedAt = GetProcessStartTime("RMS Trimode");
             status.TrimodeSeen = currentTrimodeSessionStartedAt.HasValue || IsProcessRunning("RMS Trimode");
+            status.RelayRunning = IsProcessRunning("RMS Relay");
+            status.ArdopRunning = status.TrimodeSeen && IsProcessRunning("ARDOP_Win");
+            status.UptimeMetrics = CreateUptimeMetrics(status);
             if (currentTrimodeSessionStartedAt != trimodeSessionStartedAt)
                 logScannerObservation = null;
 
@@ -166,7 +210,10 @@ public sealed class GatewayPulseService
                 GatewayName = _status.GatewayName,
                 Callsign = _status.Callsign,
                 DemoMode = _status.DemoMode,
-                TrimodeSeen = trimodeSessionStartedAt.HasValue || IsProcessRunning("RMS Trimode")
+                TrimodeSeen = trimodeSessionStartedAt.HasValue || IsProcessRunning("RMS Trimode"),
+                ArdopConfigured = _status.ArdopConfigured,
+                ArdopRunning = IsProcessRunning("ARDOP_Win"),
+                ScanModes = _status.ScanModes
             };
 
             if (_status.ScanChannels.Count > 0 &&
@@ -205,6 +252,9 @@ public sealed class GatewayPulseService
                 ApplyProbeDisabledFrequencyStatus(live);
 
             _status.TrimodeSeen = live.TrimodeSeen;
+            _status.ArdopConfigured = live.ArdopConfigured;
+            _status.ArdopRunning = live.ArdopRunning;
+            _status.ScanModes = live.ScanModes;
             _status.ScannerEnabled = live.ScannerEnabled;
             _status.ScannerStatus = live.ScannerStatus;
             _status.CommandPortStatus = live.CommandPortStatus;
@@ -349,6 +399,10 @@ public sealed class GatewayPulseService
     internal static GatewayStatus SnapshotLiveRadio(GatewayStatus status) => new()
     {
         TrimodeSeen = status.TrimodeSeen,
+        ArdopConfigured = status.ArdopConfigured,
+        ArdopRunning = status.ArdopRunning,
+        ActiveProtocol = status.ActiveProtocol,
+        ConnectionStatus = status.ConnectionStatus,
         ScannerEnabled = status.ScannerEnabled,
         ScannerStatus = status.ScannerStatus,
         CommandPortStatus = status.CommandPortStatus,
@@ -356,6 +410,8 @@ public sealed class GatewayPulseService
         MemoryAddress = status.MemoryAddress,
         CurrentFrequencyKhz = status.CurrentFrequencyKhz,
         DialFrequencyKhz = status.DialFrequencyKhz,
+        CurrentMode = status.CurrentMode,
+        ScanModes = status.ScanModes,
         LiveFrequencySource = status.LiveFrequencySource,
         FrequencyUpdatedAt = status.FrequencyUpdatedAt,
         ScanChannels = status.ScanChannels,
@@ -383,6 +439,7 @@ public sealed class GatewayPulseService
 
         status.RelayRunning = IsProcessRunning("RMS Relay");
         status.TrimodeSeen = trimodeSessionStartedAt.HasValue || IsProcessRunning("RMS Trimode");
+        status.ArdopRunning = status.TrimodeSeen && IsProcessRunning("ARDOP_Win");
 
         ParseRelayLogs(status, eventsList, stationCounts, stationConnections, hourlyActivity);
         ParseTrimodeLogs(
@@ -392,6 +449,8 @@ public sealed class GatewayPulseService
             trimodeSessionStartedAt,
             out var scannerObservation);
         ParseTrimodeIni(status);
+        if (status.ActiveProtocol is not null)
+            status.CurrentMode = status.ActiveProtocol;
         ApplyProcessStartTimes(status);
 
         status.StationCounts = stationCounts
@@ -1081,14 +1140,24 @@ public sealed class GatewayPulseService
         if (!File.Exists(options.TrimodeIni)) return;
 
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var section = "";
+        var ardopEnabled = false;
 
         foreach (var rawLine in SafeReadLines(options.TrimodeIni))
         {
             var line = rawLine.Trim();
             if (string.IsNullOrWhiteSpace(line)) continue;
-            if (line.StartsWith("[") || !line.Contains('=')) continue;
+            if (line.StartsWith("["))
+            {
+                section = line.Trim('[', ']');
+                continue;
+            }
+            if (!line.Contains('=')) continue;
 
             var parts = line.Split('=', 2);
+            if (section.Equals("ARDOP TNC", StringComparison.OrdinalIgnoreCase) &&
+                parts[0].Trim().Equals("Enabled", StringComparison.OrdinalIgnoreCase))
+                ardopEnabled = parts[1].Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
             values[parts[0].Trim()] = parts[1].Trim();
         }
 
@@ -1101,13 +1170,16 @@ public sealed class GatewayPulseService
             if (hz <= 0) continue;
 
             values.TryGetValue($"SC {i}", out var serviceCode);
+            values.TryGetValue($"Mode {i}", out var modeRaw);
+            _ = uint.TryParse(modeRaw, out var modeMask);
+            var channelMode = DescribeChannelMode(modeMask, ardopEnabled);
 
             channels.Add(new ScanChannel
             {
                 Number = i,
                 FrequencyHz = hz,
                 FrequencyKhz = (hz / 1000.0).ToString("0.000", CultureInfo.InvariantCulture),
-                Mode = "PACTOR",
+                Mode = channelMode,
                 Active = false,
                 ServiceCode = serviceCode ?? ""
             });
@@ -1115,13 +1187,24 @@ public sealed class GatewayPulseService
 
         if (channels.Count > 0)
         {
+            status.ArdopConfigured = channels.Any(c => c.Mode.Contains("ARDOP", StringComparison.Ordinal));
+            status.ArdopRunning = status.TrimodeSeen && IsProcessRunning("ARDOP_Win");
+            status.ScanModes = status.ArdopConfigured ? "PACTOR, ARDOP" : "PACTOR";
             channels[0].Active = true;
             status.CurrentFrequencyKhz = channels[0].FrequencyKhz;
             status.DialFrequencyKhz = (PactorFrequency.CenterToDialHz(channels[0].FrequencyHz) / 1000.0)
                 .ToString("0.000", CultureInfo.InvariantCulture);
-            status.CurrentMode = channels[0].Mode;
+            status.CurrentMode = "PACTOR";
             status.ScanChannels = channels;
         }
+    }
+
+    internal static string DescribeChannelMode(uint modeMask, bool ardopEnabled)
+    {
+        var hasPactor = (modeMask & 0x2) != 0;
+        var hasArdop = ardopEnabled && (modeMask & 0x8) != 0;
+        return hasPactor && hasArdop ? "PACTOR, ARDOP" :
+            hasArdop ? "ARDOP" : "PACTOR";
     }
 
     private void ParseRelayLogs(
@@ -1132,8 +1215,8 @@ public sealed class GatewayPulseService
         List<HourlyActivity> hourlyActivity)
     {
         var options = _options.CurrentValue;
-        ApplyRelayLogLines(
-            NewestFiles(options.RelayLogs, new[] { "Events*.log", "*.log" }, 200).SelectMany(SafeReadLines),
+            ApplyRelayLogLines(
+            RelayStatusFiles(options.RelayLogs).SelectMany(CachedLogLines),
             status,
             eventsList,
             stationCounts,
@@ -1213,11 +1296,12 @@ public sealed class GatewayPulseService
 
         DateTime newestConnectionTime = DateTime.MinValue;
         DateTime newestDisconnectTime = DateTime.MinValue;
+        DateTime newestSessionSummaryTime = DateTime.MinValue;
         var options = _options.CurrentValue;
 
-        foreach (var file in NewestFiles(options.TrimodeLogs, new[] { "*.log" }, 20))
+        foreach (var file in TrimodeStatusFiles(options.TrimodeLogs))
         {
-            foreach (var line in SafeReadLines(file))
+            foreach (var line in CachedLogLines(file))
             {
                 var ts = ExtractTimestamp(line);
                 if (ts is null) continue;
@@ -1264,12 +1348,51 @@ public sealed class GatewayPulseService
                 if (line.Contains("Active Pactor channels reported", StringComparison.OrdinalIgnoreCase))
                     eventsList.Add(new GatewayEvent(ts, "Trimode", "Channel Report", "Active PACTOR channels reported"));
 
+                if (line.Contains("ARDOP channels reported to the Winlink system database", StringComparison.OrdinalIgnoreCase))
+                    eventsList.Add(new GatewayEvent(ts, "Trimode", "Channel Report", "Active ARDOP channels reported"));
+
+                var ardopConnect = Regex.Match(line, @"\*\*\* ARDOP\s+(\d+)\s+connect from\s+(\S+)\s+on\s+([\d.]+)\s*KHz", RegexOptions.IgnoreCase);
+                if (ardopConnect.Success)
+                {
+                    if (dt > newestConnectionTime)
+                    {
+                        newestConnectionTime = dt;
+                        status.LastConnection = ts;
+                        status.LastProtocol = "ARDOP";
+                    }
+                    if (IsToday(ts)) status.SessionsToday++;
+                    IncrementHourlyActivity(hourlyActivity, dt, a => a.TrimodeConnections++);
+                    eventsList.Add(new GatewayEvent(ts, "Trimode", "Connection",
+                        $"ARDOP {ardopConnect.Groups[1].Value} connection from {ardopConnect.Groups[2].Value} on {ardopConnect.Groups[3].Value} kHz"));
+                }
+
+                if (line.Contains("OnDisconnect via ARDOP NewState=DISCONNECTED", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (dt > newestDisconnectTime)
+                    {
+                        newestDisconnectTime = dt;
+                        status.LastDisconnect = ts;
+                    }
+                    IncrementHourlyActivity(hourlyActivity, dt, a => a.Disconnects++);
+                    eventsList.Add(new GatewayEvent(ts, "Trimode", "Disconnected", "ARDOP modem disconnected"));
+                }
+
+                var ardopSummary = Regex.Match(line,
+                    @"Connection Summary for\s+(\S+)\s+--.*?Mode:\s*(ARDOP\S*)\s+Bytes Sent:\s*(\d+)\s+Bytes To CMS:\s*(\d+)\s+Center Freq:\s*([\d.]+).*?Session Time:\s*([\d.]+)\s+min",
+                    RegexOptions.IgnoreCase);
+                if (ardopSummary.Success && dt > newestSessionSummaryTime)
+                {
+                    newestSessionSummaryTime = dt;
+                    status.LastSessionSummary = $"{ardopSummary.Groups[2].Value} · {ardopSummary.Groups[1].Value} · {ardopSummary.Groups[5].Value} kHz · {ardopSummary.Groups[3].Value} B sent / {ardopSummary.Groups[4].Value} B to CMS · {ardopSummary.Groups[6].Value} min";
+                }
+
                 if (line.Contains("Modem reported ARQ connection", StringComparison.OrdinalIgnoreCase))
                 {
                     if (dt > newestConnectionTime)
                     {
                         newestConnectionTime = dt;
                         status.LastConnection = ts;
+                        status.LastProtocol = "PACTOR";
                     }
 
                     if (IsToday(ts)) status.SessionsToday++;
@@ -1297,6 +1420,13 @@ public sealed class GatewayPulseService
 
         if (newestSfi.HasValue)
             status.LastSfi = newestSfi.Value;
+        if (status.TrimodeSeen && trimodeSessionStartedAt.HasValue &&
+            newestConnectionTime >= trimodeSessionStartedAt.Value &&
+            newestConnectionTime > newestDisconnectTime)
+        {
+            status.ConnectionStatus = "Connected";
+            status.ActiveProtocol = status.LastProtocol;
+        }
     }
 
     internal static ScannerLogObservation? FindLatestScannerLogObservation(
@@ -1402,7 +1532,7 @@ public sealed class GatewayPulseService
             setValue(timestamp);
     }
 
-    private static void ApplyProcessStartTimes(GatewayStatus status)
+    private void ApplyProcessStartTimes(GatewayStatus status)
     {
         var relayStart = GetProcessStartTime("RMS Relay");
         if (relayStart.HasValue)
@@ -1413,11 +1543,11 @@ public sealed class GatewayPulseService
             status.LastTrimodeStart = trimodeStart.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
     }
 
-    private static bool IsProcessRunning(string processName)
+    private bool IsProcessRunning(string processName)
     {
         try
         {
-            return Process.GetProcesses()
+            return SnapshotProcesses()
                 .Any(p => p.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase));
         }
         catch
@@ -1426,11 +1556,11 @@ public sealed class GatewayPulseService
         }
     }
 
-    private static DateTime? GetProcessStartTime(string processName)
+    private DateTime? GetProcessStartTime(string processName)
     {
         try
         {
-            var process = Process.GetProcesses()
+            var process = SnapshotProcesses()
                 .FirstOrDefault(p => p.ProcessName.Equals(processName, StringComparison.OrdinalIgnoreCase));
 
             return process?.StartTime;
@@ -1439,6 +1569,103 @@ public sealed class GatewayPulseService
         {
             return null;
         }
+    }
+
+    private Process[] SnapshotProcesses()
+    {
+        var now = Environment.TickCount64;
+        if (_processSnapshot is not null && now - _processSnapshotTick < 1000)
+            return _processSnapshot;
+
+        try
+        {
+            _processSnapshot = Process.GetProcesses();
+        }
+        catch
+        {
+            _processSnapshot = Array.Empty<Process>();
+        }
+
+        _processSnapshotTick = now;
+        return _processSnapshot;
+    }
+
+    /// <summary>
+    /// Relay status comes from event and routing logs. Daily Matrix logs are multi-megabyte
+    /// channel dumps with no HF connection lines; rereading them on each poll pegs a 1.5 GHz core.
+    /// </summary>
+    private static IEnumerable<string> RelayStatusFiles(string folder) =>
+        NewestFiles(folder, new[] { "Events*.log", "Routing*.log" }, 200);
+
+    /// <summary>
+    /// Trimode status and ARDOP session summaries are in the Trimode log and the small ARQ
+    /// session log. The ARDOP debug log grows continuously and has no connection-summary lines.
+    /// </summary>
+    private static IEnumerable<string> TrimodeStatusFiles(string folder) =>
+        NewestFiles(folder, new[] { "RMS Trimode *.log", "ARDOP_WinTNC_ARQSession*.log" }, 40)
+            .Where(path =>
+            {
+                var name = Path.GetFileName(path);
+                return !name.Contains("Autoupdate", StringComparison.OrdinalIgnoreCase) &&
+                       !name.Contains("Exceptions", StringComparison.OrdinalIgnoreCase);
+            });
+
+    private string LogFingerprint()
+    {
+        var options = _options.CurrentValue;
+        var builder = new StringBuilder();
+        foreach (var file in RelayStatusFiles(options.RelayLogs).Concat(TrimodeStatusFiles(options.TrimodeLogs)))
+            AppendFileFingerprint(builder, file);
+        AppendFileFingerprint(builder, options.TrimodeIni);
+        return builder.ToString();
+    }
+
+    private static void AppendFileFingerprint(StringBuilder builder, string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+                return;
+            builder.Append(info.FullName).Append('|').Append(info.Length).Append('|')
+                .Append(info.LastWriteTimeUtc.Ticks).Append(';');
+        }
+        catch
+        {
+            // A missing or locked path simply changes the fingerprint when it returns.
+        }
+    }
+
+    private IEnumerable<string> CachedLogLines(string file)
+    {
+        try
+        {
+            var info = new FileInfo(file);
+            if (_logLineCache.TryGetValue(file, out var cached) &&
+                cached.Length == info.Length &&
+                cached.WriteUtc == info.LastWriteTimeUtc)
+            {
+                return cached.Lines;
+            }
+
+            var lines = SafeReadLines(file).ToArray();
+            _logLineCache[file] = (info.Length, info.LastWriteTimeUtc, lines);
+            return lines;
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private void PruneLogLineCache()
+    {
+        var options = _options.CurrentValue;
+        var live = new HashSet<string>(
+            RelayStatusFiles(options.RelayLogs).Concat(TrimodeStatusFiles(options.TrimodeLogs)),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var stale in _logLineCache.Keys.Where(path => !live.Contains(path)).ToList())
+            _logLineCache.Remove(stale);
     }
 
     private static IEnumerable<string> SafeReadLines(string file)

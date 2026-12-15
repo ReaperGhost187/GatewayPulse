@@ -121,6 +121,8 @@ public sealed class GatewayStatus
     public bool Healthy { get; set; }
     public bool? RelayRunning { get; set; }
     public bool TrimodeSeen { get; set; }
+    public bool ArdopConfigured { get; set; }
+    public bool ArdopRunning { get; set; }
 
     public bool? ScannerEnabled { get; set; }
     public string ScannerStatus { get; set; } = "Unknown";
@@ -136,12 +138,17 @@ public sealed class GatewayStatus
     public string? LastConnection { get; set; }
     public string? LastDisconnect { get; set; }
     public string? LastStation { get; set; }
+    public string? LastProtocol { get; set; }
+    public string? LastSessionSummary { get; set; }
+    public string? ActiveProtocol { get; set; }
+    public string ConnectionStatus { get; set; } = "Disconnected";
     public int? LastSfi { get; set; }
     public int SessionsToday { get; set; }
 
     public string CurrentFrequencyKhz { get; set; } = "--";
     public string DialFrequencyKhz { get; set; } = "--";
     public string CurrentMode { get; set; } = "PACTOR";
+    public string ScanModes { get; set; } = "PACTOR";
     public string LiveFrequencySource { get; set; } = "Configured";
     /// <summary>UTC time the reported frequency was last observed from Trimode memory/CAT.</summary>
     public DateTimeOffset? FrequencyUpdatedAt { get; set; }
@@ -159,4 +166,6 @@ public sealed class GatewayStatus
 
     /// <summary>Dashboard live scanner/frequency poll interval (seconds).</summary>
     public int LiveRadioSeconds { get; set; } = 1;
+
+    internal GatewayStatus ShallowCopy() => (GatewayStatus)MemberwiseClone();
 }

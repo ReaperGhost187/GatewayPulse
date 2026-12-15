@@ -450,6 +450,10 @@ public sealed class StationHistoryStore
 
         foreach (var file in files)
         {
+            // Matrix logs are multi-megabyte channel dumps and contain no HF connection lines.
+            if (Path.GetFileName(file).StartsWith("Matrix", StringComparison.OrdinalIgnoreCase))
+                continue;
+
             try
             {
                 var info = new FileInfo(file);

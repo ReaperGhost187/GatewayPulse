@@ -164,6 +164,15 @@ public sealed class ScannerStateTruthfulnessTests
         Assert.Equal(expected, observation?.Enabled);
     }
 
+    [Theory]
+    [InlineData(268435458u, true, "PACTOR")]
+    [InlineData(268435466u, false, "PACTOR")]
+    [InlineData(268435466u, true, "PACTOR, ARDOP")]
+    public void TrimodeModeMaskRequiresArdopEnabled(uint modeMask, bool ardopEnabled, string expected)
+    {
+        Assert.Equal(expected, GatewayPulseService.DescribeChannelMode(modeMask, ardopEnabled));
+    }
+
     private static GatewayPulseService CreateService(bool radioCatEnabled)
     {
         var gatewayOptions = new GatewayPulseOptions
